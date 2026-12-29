@@ -11,7 +11,18 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENGINE_BIN = ROOT_DIR / "bin" / "steepspeech-engine"
 
-DEFAULT_TINYASR_DIR = Path("/home/chetanya/test/telegram/tinyasr")
+
+def _detect_tinyasr_dir() -> Path:
+    env = os.environ.get("TINYASR_DIR")
+    if env:
+        return Path(env).expanduser()
+    sibling = ROOT_DIR.parent / "tinyasr"
+    if sibling.exists():
+        return sibling
+    return Path("/home/chetanya/test/telegram/tinyasr")
+
+
+DEFAULT_TINYASR_DIR = _detect_tinyasr_dir()
 DEFAULT_MODELS_DIR = DEFAULT_TINYASR_DIR / "models"
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "steepspeech"

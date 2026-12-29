@@ -74,42 +74,56 @@ This entire project — the native C wrapper, background daemon, real-time RMS a
 
 ---
 
-## 📦 Prerequisites
+## 📦 Quick Start (Beginner-Friendly)
 
-1. **Built `tinyasr` static library & models**
-   ```bash
-   git clone https://github.com/dkaraush/tinyasr.git
-   cd tinyasr
-   cargo build --release --features c-api
-   ```
-   By default SteepSpeech looks for `tinyasr` at `/home/chetanya/test/telegram/tinyasr`. You can override the path when building:
-   ```bash
-   make TINYASR_DIR=/path/to/tinyasr
-   ```
-   And update `models_dir`, `vad_path`, and `para_path` in `~/.config/steepspeech/config.json`.
+> **Important:** Speech models are **not** bundled inside this repository (all 73 languages together are ~1.5+ GB). They come directly from [`tinyasr`](https://github.com/dkaraush/tinyasr) when you clone it below. SteepSpeech automatically finds them and lets you enable any language with one click inside the app.
 
-2. **System tools** (Debian / Ubuntu):
-   ```bash
-   sudo apt install gcc make python3 python3-gi gir1.2-gtk-3.0 python3-cairo \
-       pipewire-bin wl-clipboard ffmpeg libnotify-bin
-   ```
-   *(Optional for hands-free auto-paste on Wayland: `sudo apt install wtype` or `ydotool`.)*
-
----
-
-## 🚀 Install & Run
+### 1. Install system packages (Debian / Ubuntu)
 
 ```bash
+sudo apt install git gcc make python3 python3-gi gir1.2-gtk-3.0 python3-cairo \
+    pipewire-bin wl-clipboard ffmpeg libnotify-bin
+```
+
+If you don't have Rust (`cargo`) installed yet:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+*(Optional for hands-free auto-typing on Wayland: `sudo apt install wtype` or `ydotool`.)*
+
+### 2. Clone & build `tinyasr` and `steepspeech` side-by-side
+
+```bash
+# Put both folders in the same directory (SteepSpeech auto-detects ../tinyasr)
+git clone https://github.com/dkaraush/tinyasr.git
+cd tinyasr
+cargo build --release --features c-api
+cd ..
+
 git clone https://github.com/ChetanyaGarg/steepspeech.git
 cd steepspeech
 ./install.sh
 ```
 
-`install.sh` will:
-1. Compile `bin/steepspeech-engine` against `libtinyasr.a`.
-2. Decompress `tinypar.tpar.gz` if present for automatic paragraph formatting.
-3. Symlink `~/.local/bin/steepspeech` → `./steepspeech`.
-4. Verify model loading.
+`install.sh` automatically:
+1. Compiles `bin/steepspeech-engine` against `../tinyasr/target/release/libtinyasr.a`.
+2. Decompresses `silero_vad.onnx`, `tinypar.tpar`, and the starter model `en-es-it-pt.tzf` (English, Spanish, Italian, Portuguese).
+3. Symlinks `~/.local/bin/steepspeech` → `./steepspeech`.
+4. Adds **SteepSpeech** (with icon) to your GNOME application menu.
+5. Verifies the engine loads cleanly.
+
+*(If your `tinyasr` folder is somewhere else, run `TINYASR_DIR=/path/to/tinyasr ./install.sh`.)*
+
+### 3. Launch SteepSpeech
+
+Search **SteepSpeech** in your GNOME app menu, or run:
+
+```bash
+~/.local/bin/steepspeech gui
+```
 
 ### Usage
 

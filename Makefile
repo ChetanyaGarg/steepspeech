@@ -1,4 +1,4 @@
-TINYASR_DIR ?= /home/chetanya/test/telegram/tinyasr
+TINYASR_DIR ?= $(shell if [ -d ../tinyasr ]; then echo ../tinyasr; else echo /home/chetanya/test/telegram/tinyasr; fi)
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -I$(TINYASR_DIR)/include
 LDFLAGS ?= $(TINYASR_DIR)/target/release/libtinyasr.a -lm -lpthread -ldl
