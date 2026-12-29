@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""SteepSpeech CLI — local WhisperFlow-style dictation powered by tinyasr."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# Ensure sibling `app/` package is importable even when invoked via symlink.
+ROOT_DIR = Path(__file__).resolve().parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from app.audio import copy_to_clipboard, open_ffmpeg_pcm_stream
+from app.config import (
+    CONFIG_PATH,
+    ENGINE_BIN,
+    active_para_path,
+    append_history,
+    discover_models,
+    load_config,
+    read_history,
+    resolve_model_for_lang,
+    save_config,
+)
+from app.daemon import SteepSpeechDaemon, is_daemon_running, send_ctl
+from app.engine_client import join_words
+
+
+def ensure_daemon_started(wait_s: float = 10.0) -> bool:
+    if is_daemon_running():
+        return True
+    subprocess.Popen(
+        [str(ROOT_DIR / "steepspeech"), "daemon"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if is_daemon_running():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def cmd_daemon(_args: argparse.Namespace) -> int:
+    daemon = SteepSpeechDaemon()
+    return daemon.serve()
+
+
+def cmd_toggle(_args: argparse.Namespace) -> int:
+    if not is_daemon_running():
+        if not ensure_daemon_started():
+            print("Failed to start SteepSpeech daemon.", file=sys.stderr)
+            return 1
+    res = send_ctl("TOGGLE", timeout=20.0)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_simple(cmd: str) -> int:
+    if cmd in ("START",) and not is_daemon_running():
+        if not ensure_daemon_started():
+            print("Failed to start SteepSpeech daemon.", file=sys.stderr)
+            return 1
+    res = send_ctl(cmd, timeout=20.0)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_lang(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if not args.code:
+        langs = sorted(discover_models(cfg["models_dir"]).keys())
+        print(f"Current: {cfg.get('language', 'en')}")
+        print(f"Available: {', '.join(langs)}")
+        return 0
+    code = args.code.lower().strip()
+    if is_daemon_running():
+        res = send_ctl(f"SET_LANG {code}", timeout=20.0)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+    _, norm_lang = resolve_model_for_lang(cfg, code)
+    cfg["language"] = norm_lang
+    save_config(cfg)
+    print(f"Language set to {norm_lang}")
+    return 0
+
+
+def cmd_transcribe(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    audio_path = str(Path(args.file).expanduser().resolve())
+    if not Path(audio_path).exists():
+        print(f"File not found: {audio_path}", file=sys.stderr)
+        return 1
+    lang = args.lang or cfg.get("language", "en")
+    model_path, norm_lang = resolve_model_for_lang(cfg, lang)
+    para_path = active_para_path(cfg)
+
+    cmd = [
+        str(ENGINE_BIN),
+        "--model", model_path,
+        "--vad", cfg["vad_path"],
+        "--lang", norm_lang,
+        "--threads", str(cfg.get("threads", 4)),
+        "--beam", str(args.beam if args.beam is not None else cfg.get("beam", 4)),
+        "--file-stdin",
+    ]
+    if para_path:
+        cmd.extend(["--para", para_path])
+
+    t0 = time.monotonic()
+    ff = open_ffmpeg_pcm_stream(audio_path)
+    eng = subprocess.Popen(cmd, stdin=ff.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert ff.stdout is not None
+    ff.stdout.close()
+
+    words: list[dict] = []
+    assert eng.stdout is not None
+    for raw in eng.stdout:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        if msg.get("event") == "words":
+            words.extend(msg.get("data") or [])
+        elif msg.get("event") == "error":
+            print(f"Error: {msg.get('message')}", file=sys.stderr)
+
+    eng.wait()
+    ff.wait()
+    elapsed = time.monotonic() - t0
+    text = join_words(words)
+
+    if args.json:
+        print(json.dumps({"lang": norm_lang, "elapsed_s": round(elapsed, 3), "text": text, "words": words}, ensure_ascii=False, indent=2))
+    else:
+        print(text)
+
+    if text:
+        append_history(text, norm_lang, duration_s=elapsed, source=f"file:{Path(audio_path).name}")
+        if args.copy:
+            copy_to_clipboard(text)
+    return 0 if eng.returncode == 0 else eng.returncode
+
+
+def cmd_gui(_args: argparse.Namespace) -> int:
+    from app.gui import run_gui
+    return run_gui()
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    items = read_history(limit=args.limit)
+    if not items:
+        print("No history yet.")
+        return 0
+    for it in items:
+        print(f"[{it.get('ts', '')}] ({it.get('lang', '?')}) {it.get('text', '')}")
+    return 0
+
+
+def cmd_config(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    print(f"# {CONFIG_PATH}")
+    print(json.dumps(cfg, indent=2))
+    return 0
+
+
+def cmd_install_shortcut(args: argparse.Namespace) -> int:
+    if not shutil.which("gsettings"):
+        print("gsettings not found — configure your desktop shortcut manually to run: steepspeech toggle", file=sys.stderr)
+        return 1
+    cfg = load_config()
+    binding = args.binding or cfg.get("shortcut", "<Super><Shift>space")
+    bin_path = str(Path.home() / ".local" / "bin" / "steepspeech")
+    if not Path(bin_path).exists():
+        bin_path = str(ROOT_DIR / "steepspeech")
+
+    schema = "org.gnome.settings-daemon.plugins.media-keys"
+    key_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/steepspeech/"
+    raw = subprocess.check_output(["gsettings", "get", schema, "custom-keybindings"], text=True).strip()
+    if raw.startswith("@as "):
+        raw = raw[4:]
+    try:
+        entries = list(ast.literal_eval(raw))
+    except Exception:
+        entries = []
+    if key_path not in entries:
+        entries.append(key_path)
+        subprocess.run(["gsettings", "set", schema, "custom-keybindings", str(entries)], check=True)
+
+    cs = f"{schema}.custom-keybinding:{key_path}"
+    subprocess.run(["gsettings", "set", cs, "name", "SteepSpeech Toggle Dictation"], check=True)
+    subprocess.run(["gsettings", "set", cs, "command", f"{bin_path} toggle"], check=True)
+    subprocess.run(["gsettings", "set", cs, "binding", binding], check=True)
+
+    cfg["shortcut"] = binding
+    save_config(cfg)
+    print(f"Installed GNOME shortcut: {binding} -> {bin_path} toggle")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="steepspeech",
+        description="SteepSpeech — local WhisperFlow-style dictation powered by tinyasr",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("daemon", help="Run background dictation daemon")
+    sub.add_parser("toggle", help="Toggle recording on/off (auto-starts daemon)")
+    sub.add_parser("start", help="Start recording")
+    sub.add_parser("stop", help="Stop recording and finalize transcription")
+    sub.add_parser("status", help="Show daemon status")
+    sub.add_parser("quit", help="Stop the background daemon")
+    sub.add_parser("gui", help="Open floating GTK3 dictation HUD")
+    sub.add_parser("config", help="Show current configuration")
+
+    p_lang = sub.add_parser("lang", help="Get or set dictation language")
+    p_lang.add_argument("code", nargs="?", help="Language code (e.g. en, es, it, pt, hi, mr, ur)")
+
+    p_tr = sub.add_parser("transcribe", help="Transcribe an audio/video file")
+    p_tr.add_argument("file", help="Path to audio or video file")
+    p_tr.add_argument("--lang", help="Language code")
+    p_tr.add_argument("--beam", type=int, help="Beam width (default from config)")
+    p_tr.add_argument("--copy", action="store_true", help="Copy result to clipboard")
+    p_tr.add_argument("--json", action="store_true", help="Output JSON with word timestamps")
+
+    p_hist = sub.add_parser("history", help="Show recent dictations")
+    p_hist.add_argument("-n", "--limit", type=int, default=20, help="Number of entries")
+
+    p_sc = sub.add_parser("install-shortcut", help="Install GNOME global keyboard shortcut")
+    p_sc.add_argument("binding", nargs="?", help="GTK accelerator (default: <Super><Shift>space)")
+
+    args = parser.parse_args()
+    if args.command is None:
+        return cmd_gui(args)
+    if args.command == "daemon":
+        return cmd_daemon(args)
+    if args.command == "toggle":
+        return cmd_toggle(args)
+    if args.command == "start":
+        return cmd_simple("START")
+    if args.command == "stop":
+        return cmd_simple("STOP")
+    if args.command == "status":
+        return cmd_simple("STATUS")
+    if args.command == "quit":
+        return cmd_simple("QUIT")
+    if args.command == "lang":
+        return cmd_lang(args)
+    if args.command == "transcribe":
+        return cmd_transcribe(args)
+    if args.command == "gui":
+        return cmd_gui(args)
+    if args.command == "history":
+        return cmd_history(args)
+    if args.command == "config":
+        return cmd_config(args)
+    if args.command == "install-shortcut":
+        return cmd_install_shortcut(args)
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
