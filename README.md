@@ -1,6 +1,6 @@
 # SteepSpeech
 
-> A minimalist, obsidian-glass, local **Wispr Flow–style** voice dictation studio & floating pill HUD for Linux (Wayland/GNOME), powered by [`tinyasr`](https://github.com/dkaraush/tinyasr).
+> A minimalist, obsidian-glass, local **Wispr Flow–style** voice dictation studio & floating pill HUD for Linux (Wayland/GNOME), powered by [`tinyasr`](https://github.com/dkaraush/tinyasr). (telegram voice to text model)
 >
 > **100% on-device. Zero cloud. Zero API keys. Fully vibe coded.** ✨
 
